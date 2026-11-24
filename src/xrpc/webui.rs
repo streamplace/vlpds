@@ -146,8 +146,8 @@ const MIGRATE_CSP_DEV: &str = "default-src 'none'; script-src 'self'; style-src 
 img-src 'self' data: blob:; connect-src 'self' https: http:; manifest-src 'self'; frame-ancestors 'none'; \
 base-uri 'none'; form-action 'none'";
 
-/// What the UI build wrote to `og/manifest.json`: the link-preview cards and
-/// each docs page's front matter.
+/// What the UI build wrote to `og/manifest.json`: the link-preview cards,
+/// each docs page's front matter, and the product the page titles name.
 #[derive(Deserialize)]
 struct OgManifest {
     width: u32,
@@ -155,6 +155,18 @@ struct OgManifest {
     site: Card,
     migrate: Card,
     docs: std::collections::BTreeMap<String, DocMeta>,
+    /// "vlpds" unless the build names another (a rebranded UI's).
+    #[serde(default = "default_product")]
+    product: String,
+}
+
+fn default_product() -> String {
+    "vlpds".into()
+}
+
+/// The name titles end with (`Account · vlpds`): the UI build's, else vlpds.
+fn product(app: &App) -> &str {
+    app.ui.og.as_ref().map_or("vlpds", |m| m.product.as_str())
 }
 
 #[derive(Deserialize)]
@@ -253,8 +265,13 @@ impl PageHead<'_> {
 async fn landing_shell(State(app): AppState) -> Response {
     let (_, host) = origin_and_host(&app.config.public_url);
     let site = site_name(&app, &host);
+    let product = product(&app);
     let head = PageHead {
-        title: if app.config.brand.name.is_some() { site.clone() } else { format!("{site} · vlpds") },
+        title: if app.config.brand.name.is_some() || site == product {
+            site.clone()
+        } else {
+            format!("{site} · {product}")
+        },
         description: format!(
             "{site} is a personal data server for the AT Protocol: Bluesky accounts whose posts, likes and follows live here as signed repositories. \
 Sign in, create an account, or move an existing Bluesky account here."
@@ -271,7 +288,7 @@ Sign in, create an account, or move an existing Bluesky account here."
 async fn account_shell(State(app): AppState) -> Response {
     let (_, host) = origin_and_host(&app.config.public_url);
     let head = PageHead {
-        title: format!("Account · {}", app.config.brand.name.as_deref().unwrap_or("vlpds")),
+        title: format!("Account · {}", app.config.brand.name.as_deref().unwrap_or_else(|| product(&app))),
         description: format!(
             "Manage your AT Protocol account on {host}: sign-in security, app passwords, your repository and data."
         ),
@@ -287,7 +304,7 @@ async fn account_shell(State(app): AppState) -> Response {
 async fn admin_shell(State(app): AppState) -> Response {
     let (_, host) = origin_and_host(&app.config.public_url);
     let head = PageHead {
-        title: "Console · vlpds".into(),
+        title: format!("Console · {}", product(&app)),
         description: format!("The operator console for {host}."),
         path: "/admin".into(),
         card: None,
@@ -331,7 +348,7 @@ async fn docs_shell(State(app): AppState, uri: axum::http::Uri) -> Response {
         // without a built UI there is no manifest: every page is unknown
         let status = if app.ui.og.is_some() { StatusCode::NOT_FOUND } else { StatusCode::OK };
         let head = PageHead {
-            title: "Not found · vlpds docs".into(),
+            title: format!("Not found · {} docs", product(&app)),
             description: "This documentation page doesn't exist.".into(),
             path: uri.path().to_string(),
             card: None,
@@ -342,7 +359,7 @@ async fn docs_shell(State(app): AppState, uri: axum::http::Uri) -> Response {
         return shell_with(&app, status, &head, SPA_CSP);
     };
     let head = PageHead {
-        title: format!("{} · vlpds docs", doc.title),
+        title: format!("{} · {} docs", doc.title, product(&app)),
         description: doc.summary.clone(),
         path: format!("/docs/{slug}"),
         card: Some(&doc.card),

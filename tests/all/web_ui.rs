@@ -129,3 +129,43 @@ async fn ui_dir_files_are_served_and_nothing_else() {
         assert!(!out.contains("secret") && !out.contains("root:"), "{target}: {out}");
     }
 }
+
+/// A rebranded UI build names the product its page titles end with; without
+/// it (above) they say vlpds. An operator brand overrides the public shells.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ui_build_names_the_product_in_titles() {
+    let (_base, ui) = fake_ui();
+    write(
+        &ui,
+        "og/manifest.json",
+        br#"{"width":1200,"height":630,"site":{"image":"/og/site-abc.png","alt":"site"},"migrate":{"image":"/og/migrate-abc.png","alt":"migrate"},
+"docs":{"overview":{"title":"Overview","summary":"The summary.","status":"ready","image":"/og/docs-overview-abc.png","alt":"overview"}},"product":"Example"}"#,
+    );
+    let title = |html: &str| {
+        let at = html.find("<title>").expect("a title") + "<title>".len();
+        html[at..at + html[at..].find("</title>").unwrap()].to_string()
+    };
+    let s = TestServer::spawn_with(|c| c.ui_dir = Some(ui.clone())).await;
+    let get = |path: &str| {
+        let x = s.xrpc.clone();
+        let url = format!("{}{path}", s.url);
+        async move { String::from_utf8_lossy(&x.send(x.http.get(url)).await.body).into_owned() }
+    };
+    let host = s.url.trim_end_matches('/').split_once("://").unwrap().1.to_string();
+    assert_eq!(title(&get("/").await), format!("{host} · Example"));
+    assert_eq!(title(&get("/account").await), "Account · Example");
+    assert_eq!(title(&get("/admin").await), "Console · Example");
+    assert_eq!(title(&get("/docs/overview").await), "Overview · Example docs");
+    assert_eq!(title(&get("/docs/unknown").await), "Not found · Example docs");
+
+    let named = TestServer::spawn_with(|c| {
+        c.ui_dir = Some(ui.clone());
+        let parts = vlpds::brand::Parts { name: Some("Operator".into()), ..Default::default() };
+        c.brand = vlpds::brand::Brand::new(parts, &c.public_url).unwrap();
+    })
+    .await;
+    let landing = named.xrpc.send(named.xrpc.http.get(format!("{}/", named.url))).await;
+    let account = named.xrpc.send(named.xrpc.http.get(format!("{}/account", named.url))).await;
+    assert_eq!(title(&String::from_utf8_lossy(&landing.body)), "Operator");
+    assert_eq!(title(&String::from_utf8_lossy(&account.body)), "Account · Operator");
+}
